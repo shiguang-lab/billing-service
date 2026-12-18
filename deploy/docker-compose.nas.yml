@@ -1,0 +1,15 @@
+name: shiguang-billing
+
+services:
+  billing-service:
+    image: ghcr.io/shiguang-lab/billing-service:${BILLING_IMAGE_TAG:-latest}
+    restart: unless-stopped
+    env_file:
+      - ./billing.env
+    networks:
+      - auth-edge
+
+networks:
+  auth-edge:
+    external: true
+    name: shiguang-auth-edge
