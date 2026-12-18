@@ -22,6 +22,7 @@ func main() {
 	privKey := os.Getenv("BILLING_ED25519_PRIVATE_KEY")
 	webhookSecret := os.Getenv("BILLING_WEBHOOK_SECRET")
 	internalToken := os.Getenv("BILLING_INTERNAL_TOKEN")
+	databaseURL := stringsTrim(os.Getenv("BILLING_DATABASE_URL"))
 
 	signer, err := token.NewSigner(kid, privKey)
 	if err != nil {
@@ -31,12 +32,25 @@ func main() {
 		log.Printf("billing-service: generated ephemeral Ed25519 key kid=%s pub=%s", signer.KeyID(), signer.PublicKeyBase64URL())
 	}
 
-	st := store.NewMemoryStore()
-	svc := service.NewBillingService(st, signer, webhookSecret)
-	srv := httpapi.NewServer(svc, signer, internalToken)
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	var st store.Store
+	if databaseURL != "" {
+		pg, err := store.NewPostgresStore(ctx, databaseURL)
+		if err != nil {
+			log.Fatalf("init postgres store: %v", err)
+		}
+		defer pg.Close()
+		st = pg
+		log.Printf("billing-service: connected to PostgreSQL store")
+	} else {
+		st = store.NewMemoryStore()
+		log.Printf("billing-service: using in-memory store (BILLING_DATABASE_URL not set)")
+	}
+
+	svc := service.NewBillingService(st, signer, webhookSecret)
+	srv := httpapi.NewServer(svc, signer, internalToken)
 
 	cleanup := worker.NewCleanupWorker(st, worker.CleanupConfig{
 		SweepInterval:   time.Minute,

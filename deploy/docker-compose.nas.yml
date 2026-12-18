@@ -8,8 +8,12 @@ services:
       - ./billing.env
     networks:
       - auth-edge
+      - opc-infra
 
 networks:
   auth-edge:
     external: true
     name: shiguang-auth-edge
+  opc-infra:
+    external: true
+    name: opc-infra_default

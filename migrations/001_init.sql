@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS plans (
     billing_cycle   TEXT NOT NULL,                 -- 'monthly' | 'yearly' | 'lifetime'
     price_cents     BIGINT NOT NULL DEFAULT 0,
     currency        TEXT NOT NULL DEFAULT 'CNY',
+    duration_days   INT NOT NULL DEFAULT 31,
     max_devices     INT NOT NULL DEFAULT 1,
     active          BOOLEAN NOT NULL DEFAULT TRUE,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
