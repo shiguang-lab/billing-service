@@ -95,6 +95,18 @@ func (s *BillingService) CreateOrder(ctx context.Context, subject, planID, provi
 	return order, nil
 }
 
+// GetOrder returns an order owned by subject.
+func (s *BillingService) GetOrder(ctx context.Context, subject, orderID string) (domain.Order, error) {
+	order, err := s.store.GetOrder(ctx, strings.TrimSpace(orderID))
+	if err != nil {
+		return domain.Order{}, err
+	}
+	if order.Subject != subject {
+		return domain.Order{}, store.ErrNotFound
+	}
+	return order, nil
+}
+
 // ProcessWebhook verifies the provider HMAC signature and idempotently activates/extends the subscription.
 func (s *BillingService) ProcessWebhook(
 	ctx context.Context,

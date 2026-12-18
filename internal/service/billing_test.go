@@ -36,6 +36,12 @@ func TestOrderWebhookLicenseAndCleanupFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := svc.GetOrder(ctx, "other-user", order.ID); err != store.ErrNotFound {
+		t.Fatalf("expected ErrNotFound for another user's order, got %v", err)
+	}
+	if gotOrder, err := svc.GetOrder(ctx, "user-1", order.ID); err != nil || gotOrder.ID != order.ID {
+		t.Fatalf("expected GetOrder to succeed for owner, got %+v err=%v", gotOrder, err)
+	}
 	raw := []byte(`{"eventId":"evt-1","orderId":"` + order.ID + `","providerTxnId":"wx-1"}`)
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write(raw)

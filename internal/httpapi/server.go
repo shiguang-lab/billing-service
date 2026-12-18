@@ -114,10 +114,16 @@ func (s *Server) handleGetOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	orderID := r.PathValue("id")
-	order, err := s.svc.GetEffectiveEntitlement(r.Context(), sub, "askable")
-	_ = order
-	_ = orderID
-	writeErr(w, http.StatusNotImplemented, "order lookup pending")
+	order, err := s.svc.GetOrder(r.Context(), sub, orderID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "order not found")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, order)
 }
 
 func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
