@@ -16,14 +16,17 @@ const (
 
 // LicenseClaims matches Askable's entitlement.LicenseClaims contract.
 type LicenseClaims struct {
-	Issuer       string   `json:"iss"`
-	Audience     string   `json:"aud"`
-	Subject      string   `json:"sub"`
-	DeviceID     string   `json:"device_id,omitempty"`
-	Plan         string   `json:"plan"`
-	Entitlements []string `json:"entitlements,omitempty"`
-	IssuedAt     int64    `json:"iat"`
-	ExpiresAt    int64    `json:"exp"`
+	Issuer        string         `json:"iss"`
+	Audience      string         `json:"aud"`
+	Subject       string         `json:"sub"`
+	DeviceID      string         `json:"device_id,omitempty"`
+	Plan          string         `json:"plan"`
+	Source        string         `json:"source,omitempty"`
+	PlanExpiresAt int64          `json:"plan_expires_at,omitempty"`
+	Entitlements  []string       `json:"entitlements,omitempty"`
+	Quotas        map[string]int `json:"quotas,omitempty"`
+	IssuedAt      int64          `json:"iat"`
+	ExpiresAt     int64          `json:"exp"`
 }
 
 // Signer signs Askable desktop license tokens with Ed25519 (EdDSA).

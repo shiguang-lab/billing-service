@@ -12,6 +12,8 @@ Go-based subscription, order, device-seat, and desktop license-token service for
 | `POST` | `/v1/orders` | User JWT (`X-SG-Identity` or `Authorization: Bearer`) | Create pending payment order |
 | `POST` | `/v1/webhooks/{provider}` | `X-Billing-Signature` (HMAC-SHA256) | Idempotent payment callback & subscription activation |
 | `POST` | `/v1/entitlements/license` | User JWT | Bind `deviceId` (evicting oldest beyond `maxDevices`) and issue Ed25519 `license_token` |
+| `GET` | `/v1/trials?productId=askable&deviceId=` | User JWT | Trial eligibility and active Pro trial for this account and device |
+| `POST` | `/v1/trials` | User JWT | Start a one-time 30-day Pro trial bound to the account and hardware device |
 | `GET` | `/v1/devices?productId=askable` | User JWT | List bound device seats |
 | `DELETE` | `/v1/devices/{deviceId}?productId=askable` | User JWT | Revoke a device seat |
 | `GET` | `/internal/v1/entitlements/{subject}` | `X-SG-Billing-Internal-Token` | Real-time entitlement lookup for `auth-service` |

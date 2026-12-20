@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	_ "github.com/lib/pq"
@@ -37,6 +38,10 @@ func NewPostgresStore(ctx context.Context, dsn string) (*PostgresStore, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("run migrations: %w", err)
 	}
+	if _, err := db.ExecContext(ctx, migrations.TrialSQL); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("run trial migrations: %w", err)
+	}
 	s := &PostgresStore{db: db}
 	if err := s.seedDefaultPlans(ctx); err != nil {
 		_ = db.Close()
@@ -57,7 +62,16 @@ func (s *PostgresStore) seedDefaultPlans(ctx context.Context) error {
 	const q = `
 INSERT INTO plans (id, product_id, tier, name, billing_cycle, price_cents, currency, duration_days, max_devices, active)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-ON CONFLICT (id) DO NOTHING;`
+ON CONFLICT (id) DO UPDATE SET
+  product_id = EXCLUDED.product_id,
+  tier = EXCLUDED.tier,
+  name = EXCLUDED.name,
+  billing_cycle = EXCLUDED.billing_cycle,
+  price_cents = EXCLUDED.price_cents,
+  currency = EXCLUDED.currency,
+  duration_days = EXCLUDED.duration_days,
+  max_devices = EXCLUDED.max_devices,
+  active = EXCLUDED.active;`
 	for _, p := range domain.DefaultPlans() {
 		if _, err := s.db.ExecContext(ctx, q,
 			p.ID, p.ProductID, string(p.Tier), p.Name, p.BillingCycle,
@@ -288,6 +302,114 @@ WHERE subject = $1 AND product_id = $2;`
 	sub.Tier = domain.Tier(tier)
 	sub.Status = domain.SubscriptionStatus(status)
 	return sub, nil
+}
+
+func scanTrial(scanner interface{ Scan(dest ...any) error }) (domain.TrialGrant, error) {
+	var t domain.TrialGrant
+	var ended sql.NullTime
+	err := scanner.Scan(
+		&t.ID, &t.ProductID, &t.Subject, &t.DeviceID, &t.DeviceName, &t.Platform,
+		&t.Status, &t.StartedAt, &t.ExpiresAt, &ended, &t.UpdatedAt,
+	)
+	if err != nil {
+		return domain.TrialGrant{}, err
+	}
+	if ended.Valid {
+		ts := ended.Time
+		t.EndedAt = &ts
+	}
+	return t, nil
+}
+
+func (s *PostgresStore) GetTrialBySubject(ctx context.Context, productID, subject string) (domain.TrialGrant, error) {
+	row := s.db.QueryRowContext(ctx, `
+SELECT id, product_id, subject, device_id, device_name, platform, status, started_at, expires_at, ended_at, updated_at
+FROM trial_grants
+WHERE product_id = $1 AND subject = $2;`, productID, subject)
+	t, err := scanTrial(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.TrialGrant{}, ErrNotFound
+	}
+	return t, err
+}
+
+func (s *PostgresStore) GetTrialByDevice(ctx context.Context, productID, deviceID string) (domain.TrialGrant, error) {
+	row := s.db.QueryRowContext(ctx, `
+SELECT id, product_id, subject, device_id, device_name, platform, status, started_at, expires_at, ended_at, updated_at
+FROM trial_grants
+WHERE product_id = $1 AND device_id = $2;`, productID, deviceID)
+	t, err := scanTrial(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.TrialGrant{}, ErrNotFound
+	}
+	return t, err
+}
+
+func (s *PostgresStore) CreateTrial(ctx context.Context, grant domain.TrialGrant) error {
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO trial_grants (id, product_id, subject, device_id, device_name, platform, status, started_at, expires_at, ended_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11);`,
+		grant.ID, grant.ProductID, grant.Subject, grant.DeviceID, grant.DeviceName, grant.Platform,
+		grant.Status, grant.StartedAt, grant.ExpiresAt, grant.EndedAt, grant.UpdatedAt,
+	)
+	if err != nil && strings.Contains(err.Error(), "duplicate key") {
+		return ErrConflict
+	}
+	return err
+}
+
+func (s *PostgresStore) EndTrial(ctx context.Context, productID, subject, status string, now time.Time) error {
+	_, err := s.db.ExecContext(ctx, `
+UPDATE trial_grants
+SET status = $1, ended_at = $2, updated_at = $2
+WHERE product_id = $3 AND subject = $4 AND status = 'active';`,
+		status, now, productID, subject)
+	return err
+}
+
+func (s *PostgresStore) ExpireTrials(ctx context.Context, now time.Time, limit int) (int, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	res, err := s.db.ExecContext(ctx, `
+UPDATE trial_grants
+SET status = 'expired', ended_at = $1, updated_at = $1
+WHERE id IN (
+  SELECT id FROM trial_grants
+  WHERE status = 'active' AND expires_at <= $1
+  ORDER BY expires_at ASC
+  FOR UPDATE SKIP LOCKED
+  LIMIT $2
+);`, now, limit)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+func (s *PostgresStore) RecordPaidDevice(ctx context.Context, productID, deviceID, subject string, now time.Time) error {
+	if strings.TrimSpace(deviceID) == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO paid_device_uses (product_id, device_id, subject, first_seen_at)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (product_id, device_id) DO NOTHING;`, productID, deviceID, subject, now)
+	return err
+}
+
+func (s *PostgresStore) DeviceUsedPaid(ctx context.Context, productID, deviceID string) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `
+SELECT 1 FROM paid_device_uses WHERE product_id = $1 AND device_id = $2;`, productID, deviceID).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (s *PostgresStore) UpsertDeviceSeat(ctx context.Context, seat domain.DeviceSeat, maxDevices int) ([]domain.DeviceSeat, error) {

@@ -47,6 +47,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/orders/{id}", s.handleGetOrder)
 	s.mux.HandleFunc("POST /v1/webhooks/{provider}", s.handleWebhook)
 	s.mux.HandleFunc("POST /v1/entitlements/license", s.handleIssueLicense)
+	s.mux.HandleFunc("GET /v1/trials", s.handleTrialStatus)
+	s.mux.HandleFunc("POST /v1/trials", s.handleStartTrial)
 	s.mux.HandleFunc("GET /v1/devices", s.handleListDevices)
 	s.mux.HandleFunc("DELETE /v1/devices/{deviceId}", s.handleDeleteDevice)
 	s.mux.HandleFunc("GET /internal/v1/entitlements/{subject}", s.handleInternalEntitlement)
@@ -185,6 +187,61 @@ func (s *Server) handleIssueLicense(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleTrialStatus(w http.ResponseWriter, r *http.Request) {
+	sub, err := s.verifier.extractSubject(r)
+	if err != nil {
+		writeErr(w, http.StatusUnauthorized, err.Error())
+		return
+	}
+	productID := strings.TrimSpace(r.URL.Query().Get("productId"))
+	if productID == "" {
+		productID = "askable"
+	}
+	status, err := s.svc.GetTrialStatus(r.Context(), sub, productID, r.URL.Query().Get("deviceId"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
+func (s *Server) handleStartTrial(w http.ResponseWriter, r *http.Request) {
+	sub, err := s.verifier.extractSubject(r)
+	if err != nil {
+		writeErr(w, http.StatusUnauthorized, err.Error())
+		return
+	}
+	var body struct {
+		ProductID  string `json:"productId"`
+		DeviceID   string `json:"deviceId"`
+		DeviceName string `json:"deviceName"`
+		Platform   string `json:"platform"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if body.ProductID == "" {
+		body.ProductID = "askable"
+	}
+	status, err := s.svc.StartTrial(r.Context(), sub, body.ProductID, body.DeviceID, body.DeviceName, body.Platform)
+	if err != nil {
+		var trialErr *service.TrialError
+		if errors.As(err, &trialErr) {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":      trialErr.Error(),
+				"reason":     trialErr.Status.Reason,
+				"reasonText": trialErr.Status.ReasonText,
+				"trial":      trialErr.Status,
+			})
+			return
+		}
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
 }
 
 func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {

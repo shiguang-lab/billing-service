@@ -83,6 +83,11 @@ func (w *CleanupWorker) sweepSubscriptionsAndOrders(ctx context.Context) {
 	} else if closed > 0 {
 		log.Printf("billing cleanup: closed %d expired pending orders", closed)
 	}
+	if expired, err := w.store.ExpireTrials(ctx, now, w.cfg.BatchSize); err != nil {
+		log.Printf("billing cleanup: expire trials error: %v", err)
+	} else if expired > 0 {
+		log.Printf("billing cleanup: expired %d trials", expired)
+	}
 }
 
 func (w *CleanupWorker) pruneDevices(ctx context.Context) {

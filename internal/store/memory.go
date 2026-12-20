@@ -18,6 +18,9 @@ type MemoryStore struct {
 	subs     map[string]domain.Subscription // key: subject + "|" + productID
 	devices  map[string]domain.DeviceSeat   // key: subject + "|" + productID + "|" + deviceID
 	webhooks map[string]time.Time           // key: provider + "|" + eventID
+	trials   map[string]domain.TrialGrant   // key: productID + "|" + subject
+	trialDev map[string]string              // key: productID + "|" + deviceID -> subject
+	paidDev  map[string]string              // key: productID + "|" + deviceID -> subject
 }
 
 // NewMemoryStore initializes a MemoryStore seeded with DefaultPlans.
@@ -32,6 +35,9 @@ func NewMemoryStore() *MemoryStore {
 		subs:     make(map[string]domain.Subscription),
 		devices:  make(map[string]domain.DeviceSeat),
 		webhooks: make(map[string]time.Time),
+		trials:   make(map[string]domain.TrialGrant),
+		trialDev: make(map[string]string),
+		paidDev:  make(map[string]string),
 	}
 }
 
@@ -148,6 +154,104 @@ func (m *MemoryStore) GetSubscription(_ context.Context, subject, productID stri
 		return domain.Subscription{}, ErrNotFound
 	}
 	return s, nil
+}
+
+func trialSubjectKey(productID, subject string) string { return productID + "|" + subject }
+func trialDeviceKey(productID, deviceID string) string { return productID + "|" + deviceID }
+
+func (m *MemoryStore) GetTrialBySubject(_ context.Context, productID, subject string) (domain.TrialGrant, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.trials[trialSubjectKey(productID, subject)]
+	if !ok {
+		return domain.TrialGrant{}, ErrNotFound
+	}
+	return t, nil
+}
+
+func (m *MemoryStore) GetTrialByDevice(_ context.Context, productID, deviceID string) (domain.TrialGrant, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	subject, ok := m.trialDev[trialDeviceKey(productID, deviceID)]
+	if !ok {
+		return domain.TrialGrant{}, ErrNotFound
+	}
+	t, ok := m.trials[trialSubjectKey(productID, subject)]
+	if !ok {
+		return domain.TrialGrant{}, ErrNotFound
+	}
+	return t, nil
+}
+
+func (m *MemoryStore) CreateTrial(_ context.Context, grant domain.TrialGrant) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	sk := trialSubjectKey(grant.ProductID, grant.Subject)
+	dk := trialDeviceKey(grant.ProductID, grant.DeviceID)
+	if _, ok := m.trials[sk]; ok {
+		return ErrConflict
+	}
+	if _, ok := m.trialDev[dk]; ok {
+		return ErrConflict
+	}
+	m.trials[sk] = grant
+	m.trialDev[dk] = grant.Subject
+	return nil
+}
+
+func (m *MemoryStore) EndTrial(_ context.Context, productID, subject, status string, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	sk := trialSubjectKey(productID, subject)
+	t, ok := m.trials[sk]
+	if !ok || t.Status != domain.TrialStatusActive {
+		return nil
+	}
+	t.Status = status
+	t.EndedAt = &now
+	t.UpdatedAt = now
+	m.trials[sk] = t
+	return nil
+}
+
+func (m *MemoryStore) ExpireTrials(_ context.Context, now time.Time, limit int) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for sk, t := range m.trials {
+		if t.Status == domain.TrialStatusActive && !t.ExpiresAt.After(now) {
+			t.Status = domain.TrialStatusExpired
+			ended := now
+			t.EndedAt = &ended
+			t.UpdatedAt = now
+			m.trials[sk] = t
+			n++
+			if limit > 0 && n >= limit {
+				break
+			}
+		}
+	}
+	return n, nil
+}
+
+func (m *MemoryStore) RecordPaidDevice(_ context.Context, productID, deviceID, subject string, _ time.Time) error {
+	if deviceID == "" {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := trialDeviceKey(productID, deviceID)
+	if _, ok := m.paidDev[k]; !ok {
+		m.paidDev[k] = subject
+	}
+	return nil
+}
+
+func (m *MemoryStore) DeviceUsedPaid(_ context.Context, productID, deviceID string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.paidDev[trialDeviceKey(productID, deviceID)]
+	return ok, nil
 }
 
 func (m *MemoryStore) UpsertDeviceSeat(_ context.Context, seat domain.DeviceSeat, maxDevices int) ([]domain.DeviceSeat, error) {
